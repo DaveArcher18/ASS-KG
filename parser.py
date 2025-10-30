@@ -135,6 +135,7 @@ def get_extensions(conn, elements, generators, spectrum_name):
         rel_str, s, t = row
         products = rel_str.split(';')
         relation_name = ""
+        involved_ids = set()
         for product in products:
             parts = [int(p) for p in product.split(',')]
             product_name = ""
@@ -143,12 +144,14 @@ def get_extensions(conn, elements, generators, spectrum_name):
                 for j in range(0, len(parts) - 1, 2):
                     gen_id = parts[j]
                     power = parts[j+1]
+                    involved_ids.add(gen_id)
                     gen_name = generators.get(gen_id, f"x_{gen_id}")
                     if power == 1:
                         product_name += f"{gen_name} "
                     else:
                         product_name += f"{gen_name}^{power} "
                 module_gen_id = parts[-1]
+                involved_ids.add(module_gen_id)
                 module_gen_name = generators.get(module_gen_id, f"v_{module_gen_id}") or f"v_{module_gen_id}"
                 product_name += module_gen_name
             # Ring relations have an even number of parts
@@ -156,6 +159,7 @@ def get_extensions(conn, elements, generators, spectrum_name):
                 for j in range(0, len(parts), 2):
                     gen_id = parts[j]
                     power = parts[j+1]
+                    involved_ids.add(gen_id)
                     gen_name = generators.get(gen_id, f"x_{gen_id}")
                     if power == 1:
                         product_name += f"{gen_name} "
@@ -168,6 +172,7 @@ def get_extensions(conn, elements, generators, spectrum_name):
             "id": f"ext_{spectrum_name}_{i}",
             "type": "multiplicative",
             "relation": relation_name,
+            "involved_ids": list(involved_ids),
             "justification": "empirical",
             "source_ref": "SSeqCpp"
         })
@@ -175,69 +180,143 @@ def get_extensions(conn, elements, generators, spectrum_name):
     return extensions
 
 def main():
+    # Connect to the new unified database
+    unified_conn = sqlite3.connect("knowledge_graph.db")
+    unified_cursor = unified_conn.cursor()
+
+    # Create tables
+    unified_cursor.execute("""
+    CREATE TABLE IF NOT EXISTS elements (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        stem INTEGER,
+        filtration INTEGER,
+        prime INTEGER,
+        spectral_sequence TEXT,
+        source TEXT,
+        spectrum TEXT
+    )
+    """)
+    unified_cursor.execute("""
+    CREATE TABLE IF NOT EXISTS differentials (
+        id TEXT PRIMARY KEY,
+        source_id TEXT,
+        target_id TEXT,
+        page INTEGER,
+        type TEXT,
+        FOREIGN KEY (source_id) REFERENCES elements (id),
+        FOREIGN KEY (target_id) REFERENCES elements (id)
+    )
+    """)
+    unified_cursor.execute("""
+    CREATE TABLE IF NOT EXISTS extensions (
+        id TEXT PRIMARY KEY,
+        type TEXT,
+        relation TEXT,
+        justification TEXT,
+        source_ref TEXT
+    )
+    """)
+    # (We will add tables for differentials and extensions later)
+
     with open("data/kervaire/ss.json", "r") as f:
         ss_data = json.load(f)
 
-    all_elements = []
-    all_differentials = []
-    all_extensions = []
-
-    for ring in ss_data["rings"]:
+    # Process rings
+    for ring in ss_data.get("rings", []):
         db_path = f"data/kervaire/{ring['path']}"
         conn = sqlite3.connect(db_path)
-        
         cursor = conn.cursor()
+        
         cursor.execute(f"SELECT id, name FROM {ring['name']}_AdamsE2_generators")
         generators = {row[0]: row[1] for row in cursor.fetchall()}
         
-        elements = get_elements(conn, generators, ring['name'])
-        differentials = get_differentials(conn, elements, generators, ring['name'])
-        extensions = get_extensions(conn, elements, generators, ring['name'])
+        cursor.execute(f"SELECT id, mon, s, t FROM {ring['name']}_AdamsE2_basis")
+        for row in cursor.fetchall():
+            el_id, mon, s, t = row
+            name = parse_monomial(mon, generators) if mon else generators.get(0, '1')
+            element_data = (
+                f"{ring['name']}_{el_id}",
+                name,
+                t - s,
+                s,
+                2,
+                "Adams",
+                "SSeqCpp",
+                ring['name']
+            )
+            unified_cursor.execute("INSERT OR REPLACE INTO elements VALUES (?, ?, ?, ?, ?, ?, ?, ?)", element_data)
+        
+        # Parse and insert differentials
+        cursor.execute(f"SELECT s, t, base, diff, level FROM {ring['name']}_AdamsE2_ss")
+        for row in cursor.fetchall():
+            s, t, base_str, diff_str, level = row
+            if diff_str is None or base_str is None or level == 9000:
+                continue
 
-        all_elements.extend(elements.values())
-        all_differentials.extend(differentials)
-        all_extensions.extend(extensions)
+            if level < 5000:
+                r = level
+                source_s, source_t = s - r, t - (r - 1)
+                target_s, target_t = s, t
+                source_indices, target_indices = [int(i) for i in diff_str.split(',')], [int(i) for i in base_str.split(',')]
+            elif level > 5000:
+                r = 10000 - level
+                source_s, source_t = s, t
+                target_s, target_t = s + r, t + r - 1
+                source_indices, target_indices = [int(i) for i in base_str.split(',')], [int(i) for i in diff_str.split(',')]
+            else:
+                continue
+
+            for source_index in source_indices:
+                for target_index in target_indices:
+                    source_id_row = conn.execute(f"SELECT id FROM {ring['name']}_AdamsE2_basis WHERE s = ? AND t = ? ORDER BY id LIMIT 1 OFFSET ?", (source_s, source_t, source_index)).fetchone()
+                    target_id_row = conn.execute(f"SELECT id FROM {ring['name']}_AdamsE2_basis WHERE s = ? AND t = ? ORDER BY id LIMIT 1 OFFSET ?", (target_s, target_t, target_index)).fetchone()
+
+                    if source_id_row and target_id_row:
+                        source_id = f"{ring['name']}_{source_id_row[0]}"
+                        target_id = f"{ring['name']}_{target_id_row[0]}"
+                        diff_id = f"d{r}_{source_id}_to_{target_id}"
+                        diff_data = (diff_id, source_id, target_id, r, f"d{r}")
+                        unified_cursor.execute("INSERT OR REPLACE INTO differentials VALUES (?, ?, ?, ?, ?)", diff_data)
+
+        # Parse and insert extensions
+        try:
+            cursor.execute(f"SELECT rel, s, t FROM {ring['name']}_AdamsE2_relations")
+            for i, row in enumerate(cursor.fetchall()):
+                rel_str, s, t = row
+                products = rel_str.split(';')
+                relation_name = ""
+                for product in products:
+                    parts = [int(p) for p in product.split(',')]
+                    product_name = ""
+                    for j in range(0, len(parts), 2):
+                        gen_id = parts[j]
+                        power = parts[j+1]
+                        gen_name = generators.get(gen_id, f"x_{gen_id}")
+                        if power == 1:
+                            product_name += f"{gen_name} "
+                        else:
+                            product_name += f"{gen_name}^{power} "
+                    relation_name += f"{product_name.strip()} + "
+                relation_name = relation_name.strip(" + ") + " = 0"
+                
+                extension_data = (
+                    f"ext_{ring['name']}_{i}",
+                    "multiplicative",
+                    relation_name,
+                    "empirical",
+                    "SSeqCpp"
+                )
+                unified_cursor.execute("INSERT OR REPLACE INTO extensions VALUES (?, ?, ?, ?, ?)", extension_data)
+        except sqlite3.OperationalError:
+            pass # No relations table for this spectrum
 
         conn.close()
 
-    for module in ss_data["modules"]:
-        db_path = f"data/kervaire/{module['path']}"
-        conn = sqlite3.connect(db_path)
-        
-        cursor = conn.cursor()
-        # For modules, we need generators from the ring it is over
-        ring_generators = {}
-        for ring in ss_data["rings"]:
-            if ring["name"] == module["over"]:
-                ring_db_path = f"data/kervaire/{ring['path']}"
-                ring_conn = sqlite3.connect(ring_db_path)
-                ring_cursor = ring_conn.cursor()
-                ring_cursor.execute(f"SELECT id, name FROM {ring['name']}_AdamsE2_generators")
-                ring_generators = {row[0]: row[1] for row in ring_cursor.fetchall()}
-                ring_conn.close()
+    # We will add module processing back after confirming this works.
 
-        cursor.execute(f"SELECT id, name FROM {module['name']}_AdamsE2_generators")
-        module_generators = {row[0]: row[1] for row in cursor.fetchall()}
-        
-        elements = get_elements(conn, module_generators, module['name'])
-        differentials = get_differentials(conn, elements, module_generators, module['name'])
-        extensions = get_extensions(conn, elements, {**ring_generators, **module_generators}, module['name'])
-
-        all_elements.extend(elements.values())
-        all_differentials.extend(differentials)
-        all_extensions.extend(extensions)
-
-        conn.close()
-
-
-    output = {
-        "elements": all_elements,
-        "differentials": all_differentials,
-        "extensions": all_extensions
-    }
-
-    with open("knowledge_graph.json", "w") as f:
-        json.dump(output, f, indent=2)
+    unified_conn.commit()
+    unified_conn.close()
 
 if __name__ == "__main__":
     main()

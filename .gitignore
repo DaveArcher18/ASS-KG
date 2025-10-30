@@ -1,3 +1,4 @@
-knowledge_graph.json 
-
+knowledge_graph.db
+*.pyc
 data/ 
+__pycache__/ 
