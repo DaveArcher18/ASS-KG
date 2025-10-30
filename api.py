@@ -1,4 +1,3 @@
-
 import sqlite3
 from fastapi import FastAPI
 
@@ -22,63 +21,106 @@ def get_db_connection():
     conn.row_factory = dict_factory
     return conn
 
-@app.get("/elements", summary="Get all elements")
-def get_elements():
-    """Retrieves a list of all elements from the knowledge graph."""
+@app.get("/elements", summary="Get All Elements (Paginated)")
+def get_elements(limit: int = 100, offset: int = 0):
+    """
+    Retrieves a paginated list of all elements (classes) from the E2-page of the Adams spectral sequence for all parsed spectra.
+
+    **How it works:** This endpoint queries the `elements` table in the `knowledge_graph.db`. It uses `LIMIT` and `OFFSET` for pagination to ensure efficient data retrieval, preventing timeouts by not loading the entire dataset at once.
+
+    **SQL Query:**
+    ```sql
+    SELECT * FROM elements LIMIT ? OFFSET ?;
+    ```
+    """
     conn = get_db_connection()
-    elements = conn.execute("SELECT * FROM elements").fetchall()
+    elements = conn.execute("SELECT * FROM elements LIMIT ? OFFSET ?", (limit, offset)).fetchall()
     conn.close()
     return elements
 
-@app.get("/elements/{element_id}", summary="Get an element by ID")
+@app.get("/elements/{element_id}", summary="Get Element by ID")
 def get_element_by_id(element_id: str):
-    """Retrieve a specific element by its unique ID."""
+    """
+    Retrieves a single element by its unique, spectrum-prefixed ID (e.g., `S0_7`).
+
+    **How it works:** This performs a fast, indexed lookup on the `elements` table using a `WHERE` clause on the primary key.
+
+    **SQL Query:**
+    ```sql
+    SELECT * FROM elements WHERE id = ?;
+    ```
+    """
     conn = get_db_connection()
     element = conn.execute("SELECT * FROM elements WHERE id = ?", (element_id,)).fetchone()
     conn.close()
     return element
 
-@app.get("/differentials", summary="Get all differentials")
-def get_differentials():
-    """Retrieves a list of all differentials from the knowledge graph."""
+@app.get("/differentials", summary="Get All Differentials (Paginated)")
+def get_differentials(limit: int = 100, offset: int = 0):
+    """
+    Retrieves a paginated list of all differentials (`d_r(x) = y`) from the knowledge graph.
+
+    **How it works:** Queries the `differentials` table, using `LIMIT` and `OFFSET` for pagination.
+
+    **SQL Query:**
+    ```sql
+    SELECT * FROM differentials LIMIT ? OFFSET ?;
+    ```
+    """
     conn = get_db_connection()
-    diffs = conn.execute("SELECT * FROM differentials").fetchall()
+    diffs = conn.execute("SELECT * FROM differentials LIMIT ? OFFSET ?", (limit, offset)).fetchall()
     conn.close()
     return diffs
 
-@app.get("/differentials/page/{page}", summary="Get differentials by page")
-def get_differentials_by_page(page: int):
-    """Retrieves a list of all differentials on a specific page."""
+@app.get("/differentials/page/{page}", summary="Get Differentials by Page")
+def get_differentials_by_page(page: int, limit: int = 100, offset: int = 0):
+    """
+    Finds all differentials occurring on a specific page `r` of the spectral sequence (e.g., `page=2` for all `d2`s).
+
+    **How it works:** Filters the `differentials` table with a `WHERE` clause on the `page` column.
+
+    **SQL Query:**
+    ```sql
+    SELECT * FROM differentials WHERE page = ? LIMIT ? OFFSET ?;
+    ```
+    """
     conn = get_db_connection()
-    diffs = conn.execute("SELECT * FROM differentials WHERE page = ?", (page,)).fetchall()
+    diffs = conn.execute("SELECT * FROM differentials WHERE page = ? LIMIT ? OFFSET ?", (page, limit, offset)).fetchall()
     conn.close()
     return diffs
 
-@app.get("/extensions", summary="Get all extensions")
-def get_extensions():
-    """Retrieves a list of all extensions from the knowledge graph."""
+@app.get("/extensions", summary="Get All Extensions (Paginated)")
+def get_extensions(limit: int = 100, offset: int = 0):
+    """
+    Retrieves a paginated list of all multiplicative extension problems (e.g., `h_1 * h_2 = 0`) from the knowledge graph.
+
+    **How it works:** Queries the `extensions` table, using `LIMIT` and `OFFSET` for pagination.
+
+    **SQL Query:**
+    ```sql
+    SELECT * FROM extensions LIMIT ? OFFSET ?;
+    ```
+    """
     conn = get_db_connection()
-    exts = conn.execute("SELECT * FROM extensions").fetchall()
+    exts = conn.execute("SELECT * FROM extensions LIMIT ? OFFSET ?", (limit, offset)).fetchall()
     conn.close()
     return exts
 
-@app.get("/elements/permanent", summary="Get permanent cycles")
-def get_permanent_cycles(page: int = 1000, spectrum: str = 'S0'):
-    """Retrieves elements that are permanent cycles up to a given page for a specific spectrum."""
-    conn = get_db_connection()
-    query = """
-        SELECT * FROM elements
-        WHERE spectrum = ? AND id NOT IN (
-            SELECT source_id FROM differentials WHERE page < ?
-        )
-    """
-    elements = conn.execute(query, (spectrum, page)).fetchall()
-    conn.close()
-    return elements
-
-@app.get("/differentials/targets", summary="Get targets of differentials")
+@app.get("/differentials/targets", summary="Get Targets of Differentials")
 def get_differential_targets(page: int = 2, spectrum: str = 'S0'):
-    """Retrieves elements that are targets of differentials on a given page for a specific spectrum."""
+    """
+    Finds all elements that are the *target* of a differential on a given page for a given spectrum. This is useful for seeing what is 'hit' by differentials.
+
+    **How it works:** This performs a relational query by joining the `elements` and `differentials` tables on the `target_id` and filtering by `page` and `spectrum`.
+
+    **SQL Query:**
+    ```sql
+    SELECT t1.*
+    FROM elements AS t1
+    INNER JOIN differentials AS t2 ON t1.id = t2.target_id
+    WHERE t2.page = ? AND t1.spectrum = ?;
+    ```
+    """
     conn = get_db_connection()
     query = """
         SELECT t1.*
@@ -89,4 +131,3 @@ def get_differential_targets(page: int = 2, spectrum: str = 'S0'):
     elements = conn.execute(query, (page, spectrum)).fetchall()
     conn.close()
     return elements
-
