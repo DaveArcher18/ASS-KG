@@ -1,4 +1,8 @@
 knowledge_graph.db
+*.db
+*.db-journal
 *.pyc
 data/ 
 __pycache__/ 
+sseq/ 
+GeminiChats/
